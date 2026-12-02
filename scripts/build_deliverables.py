@@ -1,9 +1,14 @@
-"""Build the Spanish final report and presentation PDF using repository data."""
+"""Genera las figuras, el informe y la presentación del caso 11.
+
+Ejecutar desde cualquier carpeta con: python scripts/build_deliverables.py
+Los resultados y las figuras se guardan dentro de docs/.
+"""
 
 from __future__ import annotations
 
 import sys
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -16,372 +21,720 @@ import pandas as pd
 import seaborn as sns
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_LEFT
-from reportlab.lib.pagesizes import A4, landscape
-from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.lib.units import cm
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import cm, inch
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfgen import canvas
 from reportlab.platypus import (
-    BaseDocTemplate, Frame, Image, PageBreak, PageTemplate, Paragraph,
-    Spacer, Table, TableStyle,
+    Image, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle,
 )
 
 from src.project import (
-    CLUSTER_FEATURES, ROOT as PROJECT_ROOT, load_data, prepare_gmm,
-    prepare_regression, train_sarsa,
+    CLUSTER_FEATURES,
+    load_data,
+    prepare_gmm,
+    prepare_regression,
+    train_sarsa,
 )
 
-OUT = ROOT / "docs"
-FIG = OUT / "figures"
-FIG.mkdir(parents=True, exist_ok=True)
-NAVY = colors.HexColor("#16324F")
-BLUE = colors.HexColor("#2878B5")
-TEAL = colors.HexColor("#2A9D8F")
-PALE = colors.HexColor("#EAF2F8")
-INK = colors.HexColor("#243447")
-GRAY = colors.HexColor("#65758B")
 
-# Use local Windows Arial for full Spanish glyph coverage.
-FONT = Path("C:/Windows/Fonts/arial.ttf")
-FONT_BOLD = Path("C:/Windows/Fonts/arialbd.ttf")
-if FONT.exists() and FONT_BOLD.exists():
-    pdfmetrics.registerFont(TTFont("ProjectArial", str(FONT)))
-    pdfmetrics.registerFont(TTFont("ProjectArial-Bold", str(FONT_BOLD)))
-    BODY_FONT, BOLD_FONT = "ProjectArial", "ProjectArial-Bold"
-else:
-    BODY_FONT, BOLD_FONT = "Helvetica", "Helvetica-Bold"
+# -----------------------------------------------------------------------------
+# Identidad visual y ejecución reproducible de los tres análisis
+# -----------------------------------------------------------------------------
+DOCS = ROOT / "docs"
+FIGURES = DOCS / "figures"
+FIGURES.mkdir(parents=True, exist_ok=True)
 
-sns.set_theme(style="whitegrid", palette="deep")
-df = load_data()
-reg_model, X_train, X_test, y_train, y_test, y_pred, reg_metrics = prepare_regression(df)
-prep, X_scaled, gmm_scores, gmm, cluster_labels = prepare_gmm(df)
-q, returns, env = train_sarsa(df, episodes=700, seed=42)
-selected_gmm = gmm_scores.loc[gmm_scores.components == gmm.n_components].iloc[0]
+NAVY = "#19324A"
+BLUE = "#2878A5"
+TEAL = "#218C82"
+GOLD = "#E2AD51"
+PAPER = "#F5F6F2"
+INK = "#263747"
+MUTED = "#657786"
+PALE_BLUE = "#E6EEF3"
+WHITE = "#FFFFFF"
 
-
-def make_figures():
-    # Missing-value summary.
-    missing = df.isna().sum().loc[lambda x: x > 0].sort_values()
-    fig, ax = plt.subplots(figsize=(7.2, 3.4))
-    missing.plot.barh(ax=ax, color="#2878b5")
-    ax.set(xlabel="Registros faltantes", ylabel="", title="Valores faltantes en la fuente")
-    fig.tight_layout()
-    fig.savefig(FIG / "missing_values.png", dpi=160, bbox_inches="tight")
-    plt.close(fig)
-
-    # EDA evidence: distributions and correlations shown together in report/deck.
-    eda_cols = ["Attendance (%)", "Midterm_Score", "Final_Score", "Assignments_Avg", "Study_Hours_per_Week"]
-    plot_data = df[eda_cols].rename(columns={
-        "Attendance (%)": "Asistencia", "Midterm_Score": "Parcial",
-        "Final_Score": "Final", "Assignments_Avg": "Tareas",
-        "Study_Hours_per_Week": "Horas de estudio",
-    })
-    fig, axes = plt.subplots(3, 2, figsize=(6.0, 4.8))
-    for col, ax in zip(plot_data.columns, axes.flat):
-        sns.histplot(plot_data[col], bins=18, ax=ax, color="#2878b5")
-        ax.set_title(col, fontsize=9)
-        ax.set_xlabel("")
-        ax.set_ylabel("")
-    axes.flat[-1].axis("off")
-    fig.tight_layout()
-    hist_path = FIG / "eda_histograms_tmp.png"
-    fig.savefig(hist_path, dpi=150, bbox_inches="tight")
-    plt.close(fig)
-    hist = plt.imread(hist_path)
-    corr_cols = ["Attendance (%)", "Midterm_Score", "Final_Score", "Assignments_Avg", "Quizzes_Avg", "Study_Hours_per_Week", "Sleep_Hours_per_Night"]
-    corr = df[corr_cols].corr().rename(index={
-        "Attendance (%)": "Asist.", "Midterm_Score": "Parcial", "Final_Score": "Final",
-        "Assignments_Avg": "Tareas", "Quizzes_Avg": "Quizzes", "Study_Hours_per_Week": "Estudio",
-        "Sleep_Hours_per_Night": "Sueño",
-    }, columns={
-        "Attendance (%)": "Asist.", "Midterm_Score": "Parcial", "Final_Score": "Final",
-        "Assignments_Avg": "Tareas", "Quizzes_Avg": "Quizzes", "Study_Hours_per_Week": "Estudio",
-        "Sleep_Hours_per_Night": "Sueño",
-    })
-    fig, ax = plt.subplots(figsize=(5.6, 4.8))
-    sns.heatmap(corr, cmap="vlag", center=0, vmin=-1, vmax=1, square=True, ax=ax,
-                cbar_kws={"shrink": .72}, annot=True, fmt=".2f", annot_kws={"size": 7})
-    ax.set_title("Correlaciones de Pearson", fontsize=10)
-    ax.tick_params(axis="x", rotation=45, labelsize=7)
-    ax.tick_params(axis="y", rotation=0, labelsize=7)
-    fig.tight_layout()
-    corr_path = FIG / "eda_correlations_tmp.png"
-    fig.savefig(corr_path, dpi=150, bbox_inches="tight")
-    plt.close(fig)
-    corr_img = plt.imread(corr_path)
-    fig, ax = plt.subplots(figsize=(12, 4.8))
-    ax.axis("off")
-    ax.imshow(hist, extent=(0, .55, 0, 1), aspect="auto")
-    ax.imshow(corr_img, extent=(.55, 1, 0, 1), aspect="auto")
-    fig.savefig(FIG / "eda_overview.png", dpi=150, bbox_inches="tight", pad_inches=0)
-    plt.close(fig)
-    hist_path.unlink(missing_ok=True)
-    corr_path.unlink(missing_ok=True)
-
-    fig, ax = plt.subplots(figsize=(5.2, 4.6))
-    ax.scatter(y_test, y_pred, alpha=.30, s=15, color="#2878b5")
-    lo, hi = min(y_test.min(), y_pred.min()), max(y_test.max(), y_pred.max())
-    ax.plot([lo, hi], [lo, hi], "--", color="#d1495b", lw=1.5)
-    ax.set(xlabel="Nota observada", ylabel="Nota estimada", title="Regresión lineal en prueba")
-    fig.tight_layout()
-    fig.savefig(FIG / "regression_holdout.png", dpi=160, bbox_inches="tight")
-    plt.close(fig)
-
-    profiles = df[CLUSTER_FEATURES].copy()
-    profiles["Perfil"] = cluster_labels
-    medians = profiles.groupby("Perfil").median()
-    cols = ["Attendance (%)", "Midterm_Score", "Assignments_Avg", "Study_Hours_per_Week"]
-    plot = medians[cols].copy()
-    plot.columns = ["Asistencia", "Parcial", "Tareas", "Horas estudio"]
-    fig, ax = plt.subplots(figsize=(7.1, 3.5))
-    plot.T.plot(ax=ax, marker="o", linewidth=2)
-    ax.set(title="Medianas de los perfiles GMM", ylabel="Valor mediano", xlabel="Indicador")
-    ax.legend(title="Componente")
-    fig.tight_layout()
-    fig.savefig(FIG / "gmm_profiles.png", dpi=160, bbox_inches="tight")
-    plt.close(fig)
-
-    fig, ax = plt.subplots(figsize=(7.1, 3.4))
-    ax.plot(returns, alpha=.22, color="#8b9bb4", lw=.7)
-    ax.plot(returns.rolling(30, min_periods=1).mean(), color="#145da0", lw=2)
-    ax.set(title="SARSA: retorno por episodio", xlabel="Episodio", ylabel="Recompensa acumulada")
-    fig.tight_layout()
-    fig.savefig(FIG / "sarsa_rewards.png", dpi=160, bbox_inches="tight")
-    plt.close(fig)
+sns.set_theme(style="whitegrid", font="DejaVu Sans", rc={"axes.titleweight": "bold"})
+plt.rcParams.update({
+    "figure.facecolor": "white",
+    "axes.facecolor": "white",
+    "axes.edgecolor": "#D6DEE3",
+    "axes.labelcolor": INK,
+    "text.color": INK,
+    "xtick.color": MUTED,
+    "ytick.color": MUTED,
+    "font.size": 9,
+})
 
 
-def stats():
+def load_fonts() -> tuple[str, str]:
+    """Usa Arial de Windows para que el español se vea bien en los PDF."""
+    regular = Path("C:/Windows/Fonts/arial.ttf")
+    bold = Path("C:/Windows/Fonts/arialbd.ttf")
+    if regular.exists() and bold.exists():
+        pdfmetrics.registerFont(TTFont("ProyectoArial", str(regular)))
+        pdfmetrics.registerFont(TTFont("ProyectoArialBold", str(bold)))
+        return "ProyectoArial", "ProyectoArialBold"
+    return "Helvetica", "Helvetica-Bold"
+
+
+BODY_FONT, BOLD_FONT = load_fonts()
+DATA = load_data()
+_, _, X_test, _, y_test, y_pred, REG_METRICS = prepare_regression(DATA)
+_, _, GMM_SCORES, gmm_model, cluster_labels = prepare_gmm(DATA)
+q_values, episode_returns, _ = train_sarsa(DATA, episodes=700, seed=42)
+
+
+def summarize_results() -> dict:
+    """Prepara cifras compartidas por los gráficos, el informe y las diapositivas."""
+    chosen = GMM_SCORES.loc[GMM_SCORES["components"] == gmm_model.n_components].iloc[0]
+    cluster_sizes = pd.Series(cluster_labels).value_counts().sort_index()
+    cluster_frame = DATA[CLUSTER_FEATURES].copy()
+    cluster_frame["Componente"] = cluster_labels
+    medians = cluster_frame.groupby("Componente").median(numeric_only=True)
+    final_correlations = DATA[[
+        "Final_Score", "Midterm_Score", "Attendance (%)", "Assignments_Avg", "Study_Hours_per_Week"
+    ]].corr(numeric_only=True)["Final_Score"]
     return {
-        "rows": len(df), "columns": len(df.columns),
-        "numeric": len(df.select_dtypes(include="number").columns),
-        "categorical": len(df.select_dtypes(exclude="number").columns),
-        "duplicates": int(df.duplicated().sum()),
-        "null_attendance": int(df["Attendance (%)"].isna().sum()),
-        "null_assignments": int(df["Assignments_Avg"].isna().sum()),
-        "null_parent": int(df["Parent_Education_Level"].isna().sum()),
-        "mae": reg_metrics["MAE"], "rmse": reg_metrics["RMSE"], "r2": reg_metrics["R2"],
-        "k": gmm.n_components, "bic": float(selected_gmm["BIC"]),
-        "silhouette": float(selected_gmm["silhouette"]),
-        "cluster_counts": pd.Series(cluster_labels).value_counts().sort_index().tolist(),
-        "cluster_sizes_text": ", ".join(f"{int(n):,}" for n in pd.Series(cluster_labels).value_counts().sort_index()),
-        "study_hours_min": float(df.assign(cluster=cluster_labels).groupby("cluster")["Study_Hours_per_Week"].median().min()),
-        "study_hours_max": float(df.assign(cluster=cluster_labels).groupby("cluster")["Study_Hours_per_Week"].median().max()),
-        "return_first": float(returns.iloc[:50].mean()),
-        "return_last": float(returns.iloc[-50:].mean()),
-        "return_min": float(returns.min()), "return_max": float(returns.max()),
+        "rows": len(DATA),
+        "columns": len(DATA.columns),
+        "numeric": len(DATA.select_dtypes(include="number").columns),
+        "categorical": len(DATA.select_dtypes(exclude="number").columns),
+        "duplicates": int(DATA.duplicated().sum()),
+        "missing_total": int(DATA.isna().sum().sum()),
+        "missing_attendance": int(DATA["Attendance (%)"].isna().sum()),
+        "missing_assignments": int(DATA["Assignments_Avg"].isna().sum()),
+        "missing_parent_education": int(DATA["Parent_Education_Level"].isna().sum()),
+        "mae": float(REG_METRICS["MAE"]),
+        "rmse": float(REG_METRICS["RMSE"]),
+        "r2": float(REG_METRICS["R2"]),
+        "k": int(gmm_model.n_components),
+        "bic": float(chosen["BIC"]),
+        "silhouette": float(chosen["silhouette"]),
+        "cluster_sizes": cluster_sizes.tolist(),
+        "cluster_sizes_text": " · ".join(f"{int(n):,}" for n in cluster_sizes),
+        "profile_medians": medians,
+        "corr_midterm": float(final_correlations["Midterm_Score"]),
+        "corr_attendance": float(final_correlations["Attendance (%)"]),
+        "corr_assignments": float(final_correlations["Assignments_Avg"]),
+        "corr_study": float(final_correlations["Study_Hours_per_Week"]),
+        "return_first": float(episode_returns.iloc[:50].mean()),
+        "return_last": float(episode_returns.iloc[-50:].mean()),
     }
 
 
-S = stats()
-styles = getSampleStyleSheet()
-styles.add(ParagraphStyle(name="CoverTitle", fontName=BOLD_FONT, fontSize=27, leading=33,
-                          textColor=NAVY, alignment=TA_CENTER, spaceAfter=15))
-styles.add(ParagraphStyle(name="CoverMeta", fontName=BODY_FONT, fontSize=13, leading=20,
-                          textColor=GRAY, alignment=TA_CENTER))
-styles.add(ParagraphStyle(name="H1x", fontName=BOLD_FONT, fontSize=17, leading=22,
-                          textColor=NAVY, spaceBefore=13, spaceAfter=8, keepWithNext=True))
-styles.add(ParagraphStyle(name="H2x", fontName=BOLD_FONT, fontSize=12.5, leading=16,
-                          textColor=BLUE, spaceBefore=9, spaceAfter=5, keepWithNext=True))
-styles.add(ParagraphStyle(name="Bodyx", fontName=BODY_FONT, fontSize=9.2, leading=13.5,
-                          textColor=INK, spaceAfter=6, alignment=TA_LEFT))
-styles.add(ParagraphStyle(name="Smallx", fontName=BODY_FONT, fontSize=8, leading=10.5,
-                          textColor=GRAY, spaceAfter=4))
-styles.add(ParagraphStyle(name="Bulletx", fontName=BODY_FONT, fontSize=9.1, leading=13,
-                          leftIndent=13, firstLineIndent=-8, textColor=INK, spaceAfter=4))
+RESULTS = summarize_results()
 
 
-def P(text, style="Bodyx"):
-    return Paragraph(text, styles[style])
+# -----------------------------------------------------------------------------
+# Figuras reutilizadas por los dos PDF
+# -----------------------------------------------------------------------------
+def save_figure(fig, name: str) -> Path:
+    path = FIGURES / name
+    fig.savefig(path, dpi=190, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    return path
 
 
-def header_footer(canvas, doc):
-    canvas.saveState()
-    if doc.page > 1:
-        w, h = A4
-        canvas.setStrokeColor(colors.HexColor("#D6E0EA"))
-        canvas.line(1.7*cm, h-1.35*cm, w-1.7*cm, h-1.35*cm)
-        canvas.setFont(BODY_FONT, 8)
-        canvas.setFillColor(GRAY)
-        canvas.drawString(1.7*cm, h-1.1*cm, "LI22 | Predicción de rendimiento académico | Caso 11")
-        canvas.drawRightString(w-1.7*cm, .95*cm, f"{doc.page}")
-    canvas.restoreState()
+def make_figures() -> None:
+    """Construye gráficos claros con los datos y las salidas actuales."""
+    missing = DATA.isna().sum().loc[lambda values: values > 0].sort_values()
+    fig, ax = plt.subplots(figsize=(7.0, 3.5))
+    labels = {
+        "Attendance (%)": "Asistencia (%)",
+        "Assignments_Avg": "Promedio de tareas",
+        "Parent_Education_Level": "Educación parental",
+    }
+    ax.barh([labels.get(name, name) for name in missing.index], missing.values, color=BLUE)
+    ax.set_title("Datos faltantes en el archivo de origen", loc="left", color=NAVY, pad=12)
+    ax.set_xlabel("Registros sin valor")
+    ax.grid(axis="x", alpha=.2)
+    ax.grid(axis="y", visible=False)
+    for y, value in enumerate(missing.values):
+        ax.text(value + max(missing.values) * .015, y, f"{value:,}", va="center", color=INK)
+    save_figure(fig, "valores_faltantes.png")
+
+    # Cinco distribuciones y una matriz de correlación para resumir el EDA.
+    columns = [
+        ("Attendance (%)", "Asistencia (%)"),
+        ("Midterm_Score", "Nota parcial"),
+        ("Final_Score", "Nota final"),
+        ("Assignments_Avg", "Promedio de tareas"),
+        ("Study_Hours_per_Week", "Horas de estudio / semana"),
+    ]
+    fig, axes = plt.subplots(2, 3, figsize=(11.5, 5.7))
+    for ax, (column, title) in zip(axes.flat, columns):
+        sns.histplot(DATA[column], bins=18, color=BLUE, ax=ax, edgecolor="white")
+        ax.set_title(title, fontsize=10, loc="left")
+        ax.set_xlabel("")
+        ax.set_ylabel("Frecuencia")
+    axes.flat[-1].axis("off")
+    fig.suptitle("Distribuciones de variables clave", x=.04, ha="left", color=NAVY, fontsize=14, weight="bold")
+    fig.tight_layout(rect=(0, 0, 1, .94))
+    save_figure(fig, "distribuciones.png")
+
+    corr_columns = [
+        "Attendance (%)", "Midterm_Score", "Final_Score", "Assignments_Avg",
+        "Quizzes_Avg", "Study_Hours_per_Week", "Sleep_Hours_per_Night",
+    ]
+    corr_labels = ["Asistencia", "Parcial", "Final", "Tareas", "Quizzes", "Estudio", "Sueño"]
+    corr = DATA[corr_columns].corr().set_axis(corr_labels, axis="index").set_axis(corr_labels, axis="columns")
+    fig, ax = plt.subplots(figsize=(7.1, 5.6))
+    sns.heatmap(
+        corr, cmap="vlag", vmin=-1, vmax=1, center=0, square=True,
+        annot=True, fmt=".2f", annot_kws={"size": 8},
+        cbar_kws={"shrink": .76, "label": "Correlación de Pearson"}, ax=ax,
+    )
+    ax.set_title("Correlaciones entre variables numéricas", loc="left", color=NAVY, pad=12)
+    ax.tick_params(axis="x", rotation=35, labelsize=8)
+    ax.tick_params(axis="y", rotation=0, labelsize=8)
+    fig.tight_layout()
+    save_figure(fig, "correlaciones.png")
+
+    # Un único panel mantiene el resumen del EDA junto y evita partirlo entre páginas.
+    fig, axes = plt.subplots(1, 2, figsize=(13.2, 5.4), gridspec_kw={"width_ratios": [1.5, 1]})
+    for ax, image_name in zip(axes, ["distribuciones.png", "correlaciones.png"]):
+        ax.imshow(plt.imread(FIGURES / image_name))
+        ax.axis("off")
+    fig.suptitle("Distribuciones y relaciones de variables clave", x=.04, ha="left", color=NAVY, fontsize=15, weight="bold")
+    fig.tight_layout(rect=(0, 0, 1, .94), w_pad=.4)
+    save_figure(fig, "eda_resumen.png")
+
+    fig, ax = plt.subplots(figsize=(6.6, 4.8))
+    ax.scatter(y_test, y_pred, alpha=.37, s=17, color=BLUE, edgecolors="none")
+    low, high = min(y_test.min(), y_pred.min()), max(y_test.max(), y_pred.max())
+    ax.plot([low, high], [low, high], color=TEAL, linestyle="--", linewidth=2, label="Estimación perfecta")
+    ax.set(xlabel="Nota final observada", ylabel="Nota final predicha")
+    ax.set_title("Predicción frente a observación", loc="left", color=NAVY, pad=12)
+    ax.legend(frameon=False, loc="upper left")
+    ax.grid(alpha=.2)
+    fig.tight_layout()
+    save_figure(fig, "regresion_prueba.png")
+
+    fig, ax = plt.subplots(figsize=(7.4, 4.2))
+    ax.plot(GMM_SCORES["components"], GMM_SCORES["BIC"], marker="o", color=BLUE, linewidth=2.5)
+    ax.scatter([RESULTS["k"]], [RESULTS["bic"]], color=GOLD, edgecolor=NAVY, s=100, zorder=3, label=f"Elegido: K={RESULTS['k']}")
+    ax.set(xlabel="Número de componentes (K)", ylabel="BIC · menor es preferible")
+    ax.set_title("Selección de complejidad para GMM", loc="left", color=NAVY, pad=12)
+    ax.legend(frameon=False)
+    ax.grid(alpha=.2)
+    fig.tight_layout()
+    save_figure(fig, "gmm_bic.png")
+
+    profile_columns = ["Attendance (%)", "Midterm_Score", "Assignments_Avg", "Study_Hours_per_Week"]
+    profile_labels = ["Asistencia", "Parcial", "Tareas", "Horas de estudio"]
+    profile = RESULTS["profile_medians"][profile_columns].copy()
+    profile.columns = profile_labels
+    # Escalado 0–1 dentro de cada indicador para que las unidades sean comparables.
+    normalized = (profile - profile.min()) / (profile.max() - profile.min()).replace(0, 1)
+    fig, ax = plt.subplots(figsize=(7.3, 4.5))
+    sns.heatmap(normalized.T, cmap="crest", vmin=0, vmax=1, annot=True, fmt=".2f", linewidths=1,
+                cbar_kws={"label": "Posición relativa entre componentes"}, ax=ax)
+    ax.set_title("Perfiles GMM · medianas reescaladas", loc="left", color=NAVY, pad=12)
+    ax.set_xlabel("Componente (etiqueta arbitraria)")
+    ax.set_ylabel("")
+    fig.tight_layout()
+    save_figure(fig, "gmm_perfiles.png")
+
+    fig, ax = plt.subplots(figsize=(7.3, 3.7))
+    smoothed = episode_returns.rolling(30, min_periods=1).mean()
+    ax.plot(episode_returns.index + 1, episode_returns, color="#9CB4C5", alpha=.45, linewidth=.8, label="Episodio")
+    ax.plot(smoothed.index + 1, smoothed, color=BLUE, linewidth=2.5, label="Promedio móvil · 30")
+    ax.set(xlabel="Episodio", ylabel="Recompensa acumulada simulada")
+    ax.set_title("Entrenamiento SARSA", loc="left", color=NAVY, pad=12)
+    ax.legend(frameon=False)
+    ax.grid(alpha=.2)
+    fig.tight_layout()
+    save_figure(fig, "sarsa_recompensa.png")
+
+    # La política final ayuda a explicar qué acción elige Q en cada estado.
+    actions = ["Repaso", "Ejercicios", "Miniquiz"]
+    policy = np.argmax(q_values, axis=2)
+    fig, ax = plt.subplots(figsize=(6.3, 3.8))
+    action_colors = [BLUE, TEAL, GOLD]
+    for score_band in range(3):
+        for attendance_band in range(3):
+            action_id = policy[score_band, attendance_band]
+            ax.add_patch(plt.Rectangle((attendance_band, score_band), 1, 1,
+                                       color=action_colors[action_id], alpha=.9))
+            ax.text(attendance_band + .5, score_band + .5, actions[action_id],
+                    color="white" if action_id != 2 else NAVY, ha="center", va="center", weight="bold", fontsize=9)
+    ax.set(xlim=(0, 3), ylim=(3, 0), xticks=[.5, 1.5, 2.5],
+           xticklabels=["Baja", "Media", "Alta"], yticks=[.5, 1.5, 2.5],
+           yticklabels=["Baja", "Media", "Alta"], xlabel="Banda de asistencia", ylabel="Banda de nota")
+    ax.set_title("Política final aprendida · simulación", loc="left", color=NAVY, pad=12)
+    ax.tick_params(length=0)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    fig.tight_layout()
+    save_figure(fig, "sarsa_politica.png")
+
+    # Portada vectorial propia: una secuencia de datos que llega a una decisión.
+    fig, ax = plt.subplots(figsize=(10, 3.0))
+    ax.set_xlim(0, 10); ax.set_ylim(0, 3); ax.axis("off")
+    for x, label, color in [(0.5, "DATOS", BLUE), (3.6, "MODELOS", TEAL), (6.7, "APOYO", GOLD)]:
+        ax.add_patch(plt.Circle((x + 1, 1.55), .62, color=color, alpha=.95))
+        ax.text(x + 1, 1.55, label, color="white" if color != GOLD else NAVY,
+                fontsize=10, weight="bold", ha="center", va="center")
+    ax.annotate("", xy=(3.55, 1.55), xytext=(2.3, 1.55), arrowprops={"arrowstyle": "->", "lw": 2, "color": MUTED})
+    ax.annotate("", xy=(6.65, 1.55), xytext=(5.4, 1.55), arrowprops={"arrowstyle": "->", "lw": 2, "color": MUTED})
+    for x, y in [(8.5, .55), (8.9, 1.2), (9.4, 1.85), (8.65, 2.45), (9.45, .65)]:
+        ax.add_patch(plt.Circle((x, y), .045, color=BLUE, alpha=.45))
+    save_figure(fig, "portada_concepto.png")
 
 
-def make_report():
-    doc = BaseDocTemplate(str(OUT / "Informe_final.pdf"), pagesize=A4,
-                          leftMargin=1.8*cm, rightMargin=1.8*cm,
-                          topMargin=1.8*cm, bottomMargin=1.55*cm,
-                          title="Predicción de rendimiento académico - LI22 caso 11",
-                          author="Raúl Jiménez Camacho")
-    frame = Frame(doc.leftMargin, doc.bottomMargin, doc.width, doc.height,
-                  leftPadding=0, rightPadding=0, topPadding=0, bottomPadding=0)
-    doc.addPageTemplates([PageTemplate(id="all", frames=frame, onPage=header_footer)])
-    story = []
+# -----------------------------------------------------------------------------
+# Estilos, tablas y elementos del informe
+# -----------------------------------------------------------------------------
+def report_styles() -> dict:
+    return {
+        "title": ParagraphStyle("ReportTitle", fontName=BOLD_FONT, fontSize=27, leading=32, textColor=colors.HexColor(NAVY), alignment=TA_LEFT, spaceAfter=10),
+        "subtitle": ParagraphStyle("ReportSubtitle", fontName=BODY_FONT, fontSize=13, leading=19, textColor=colors.HexColor(MUTED), spaceAfter=8),
+        "h1": ParagraphStyle("ReportH1", fontName=BOLD_FONT, fontSize=18, leading=23, textColor=colors.HexColor(NAVY), spaceBefore=2, spaceAfter=9, keepWithNext=True),
+        "h2": ParagraphStyle("ReportH2", fontName=BOLD_FONT, fontSize=11.5, leading=15, textColor=colors.HexColor(TEAL), spaceBefore=7, spaceAfter=5, keepWithNext=True),
+        "body": ParagraphStyle("ReportBody", fontName=BODY_FONT, fontSize=9.2, leading=13.4, textColor=colors.HexColor(INK), spaceAfter=6),
+        "small": ParagraphStyle("ReportSmall", fontName=BODY_FONT, fontSize=7.8, leading=10.3, textColor=colors.HexColor(MUTED), spaceAfter=4),
+        "bullet": ParagraphStyle("ReportBullet", fontName=BODY_FONT, fontSize=9, leading=13, leftIndent=13, firstLineIndent=-8, textColor=colors.HexColor(INK), spaceAfter=4),
+        "center": ParagraphStyle("ReportCenter", fontName=BODY_FONT, fontSize=10, leading=15, textColor=colors.HexColor(MUTED), alignment=TA_CENTER),
+    }
 
-    def styled_table(rows, widths, font_size=7.5):
-        table = Table(rows, colWidths=widths, repeatRows=1, hAlign="LEFT")
-        table.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), NAVY),
+
+STYLES = report_styles()
+
+
+def para(text: str, style: str = "body", markup: bool = False) -> Paragraph:
+    return Paragraph(text if markup else escape(str(text)), STYLES[style])
+
+
+def report_table(rows: list[list], widths: list[float], font_size: float = 8.2, header: bool = True) -> Table:
+    table = Table(rows, colWidths=widths, repeatRows=1 if header else 0, hAlign="LEFT")
+    commands = [
+        ("FONTNAME", (0, 0), (-1, -1), BODY_FONT),
+        ("FONTSIZE", (0, 0), (-1, -1), font_size),
+        ("LEADING", (0, 0), (-1, -1), font_size + 2.2),
+        ("TEXTCOLOR", (0, 0), (-1, -1), colors.HexColor(INK)),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("GRID", (0, 0), (-1, -1), .35, colors.HexColor("#D5DEE4")),
+        ("ROWBACKGROUNDS", (0, 1 if header else 0), (-1, -1), [colors.white, colors.HexColor(PAPER)]),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+    ]
+    if header:
+        commands += [
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(NAVY)),
             ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
             ("FONTNAME", (0, 0), (-1, 0), BOLD_FONT),
-            ("FONTNAME", (0, 1), (-1, -1), BODY_FONT),
-            ("FONTSIZE", (0, 0), (-1, -1), font_size),
-            ("LEADING", (0, 0), (-1, -1), font_size + 2),
-            ("GRID", (0, 0), (-1, -1), .35, colors.HexColor("#D9D9D9")),
-            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, PALE]),
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("LEFTPADDING", (0, 0), (-1, -1), 5),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-            ("TOPPADDING", (0, 0), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ]))
-        return table
-    story += [Spacer(1, 3.1*cm), P("UNIVERSIDAD DEL VALLE", "CoverMeta"), Spacer(1, 1.2*cm),
-              P("Predicción de rendimiento académico", "CoverTitle"),
-              P("Regresión lineal, perfiles GMM y tutor simulado con SARSA", "CoverMeta"),
-              Spacer(1, 2.1*cm), P("Proyecto de Machine Learning | LI22", "CoverMeta"),
-              P("Escenario 11", "CoverMeta"), P("JIMENEZ CAMACHO RAUL", "CoverMeta"),
-              P("Dataset: Students Grading Dataset, 5.000 registros", "CoverMeta"),
-              P("30 de noviembre de 2026", "CoverMeta"), PageBreak()]
-
-    story += [P("Resumen ejecutivo", "H1x"),
-              P("Este proyecto analiza el rendimiento académico mediante tres enfoques complementarios. La regresión lineal estima la calificación final desde variables académicas y de contexto. Gaussian Mixture Models (GMM) explora perfiles sin usar Final_Score ni Grade como guía. SARSA aprende una política dentro de un tutor simulado. La regresión obtuvo MAE de %.2f puntos, RMSE de %.2f y R² de %.3f, por lo que no superó la referencia constante de la media. GMM eligió %s componentes por BIC, aunque su silhouette de %.3f muestra una separación débil. La recompensa media simulada fue %.2f en los primeros 50 episodios y %.2f en los últimos 50, sin mejora sostenida entre esas ventanas. Estos resultados apoyan una discusión exploratoria, no decisiones automáticas sobre estudiantes." % (S["mae"], S["rmse"], S["r2"], S["k"], S["silhouette"], S["return_first"], S["return_last"])),
-              P("1. Problema, contexto y objetivos", "H1x"),
-              P("El escenario asignado propone predecir rendimiento académico y explorar estrategias de refuerzo educativo. Una estimación temprana podría ayudar a orientar recursos de apoyo, pero los datos disponibles y la evaluación actual no justifican decisiones individuales automatizadas. El objetivo técnico es estimar la nota final con una regresión lineal, identificar perfiles académicos con GMM y demostrar SARSA en una simulación transparente."),
-              P("2. Dataset y fuente", "H1x"),
-              P("Se utilizó Students Grading Dataset, difundido en Kaggle por Mahmoud Elhemaly y consultado mediante una copia espejo de GitHub. El archivo contiene %s filas y %s variables: %s numéricas y %s categóricas. Incluye resultados de parciales, nota final, promedio de tareas y quizzes, proyectos, participación, asistencia, hábitos de estudio, sueño, estrés y características demográficas. El origen se describe como registros anonimizados de un proveedor educativo privado. El CSV reducido ya existente en el repositorio se conservó y no se usó para el análisis principal." % (f"{S['rows']:,}", S["columns"], S["numeric"], S["categorical"])),
-              P("Variables utilizadas en los modelos", "H2x"),
-              styled_table([
-                  ["Variable", "Tipo", "Descripción"],
-                  ["Final_Score", "Objetivo", "Calificación final del curso, escala 0 a 100."],
-                  ["Age", "Numérica", "Edad en años."],
-                  ["Attendance (%)", "Numérica", "Porcentaje de asistencia."],
-                  ["Midterm_Score", "Numérica", "Calificación del examen parcial, escala 0 a 100."],
-                  ["Assignments_Avg", "Numérica", "Promedio de calificaciones de tareas, escala 0 a 100."],
-                  ["Quizzes_Avg", "Numérica", "Promedio de quizzes, escala 0 a 100."],
-                  ["Participation_Score", "Numérica", "Puntaje de participación, escala 0 a 10."],
-                  ["Projects_Score", "Numérica", "Calificación de proyectos, escala 0 a 100."],
-                  ["Study_Hours_per_Week", "Numérica", "Horas de estudio por semana."],
-                  ["Stress_Level (1-10)", "Numérica", "Nivel de estrés reportado, escala 1 a 10."],
-                  ["Sleep_Hours_per_Night", "Numérica", "Horas de sueño por noche."],
-                  ["Gender", "Categórica", "Categoría de género registrada en la fuente."],
-                  ["Department", "Categórica", "Departamento o área académica."],
-                  ["Extracurricular_Activities", "Categórica", "Participación en actividades extracurriculares (sí/no)."],
-                  ["Internet_Access_at_Home", "Categórica", "Acceso a internet en el hogar (sí/no)."],
-                  ["Parent_Education_Level", "Categórica", "Nivel educativo más alto de los padres o tutores."],
-                  ["Family_Income_Level", "Categórica", "Nivel de ingreso familiar por categoría."],
-              ], [4.0*cm, 2.1*cm, 11.3*cm], font_size=7.1),
-              P("La fuente tiene faltantes en asistencia (%s; %.1f%%), promedio de tareas (%s; %.1f%%) y educación parental (%s; %.1f%%). No se observaron filas duplicadas. El origen también declara que algunos datos contienen sesgos añadidos y ciertas columnas han sido anonimizadas. Por ello, la muestra no se presenta como representativa de la Universidad del Valle ni de una población general. La licencia y condiciones de redistribución deben confirmarse en Kaggle antes de publicar el conjunto." % (S["null_attendance"], 100*S["null_attendance"]/S["rows"], S["null_assignments"], 100*S["null_assignments"]/S["rows"], S["null_parent"], 100*S["null_parent"]/S["rows"])),
-              Image(str(FIG / "missing_values.png"), width=15.3*cm, height=7.1*cm),
-              P("Figura 1. Variables con valores faltantes en el CSV de origen.", "Smallx"),
-              P("3. Análisis exploratorio", "H1x"),
-              P("El análisis incluye tipos de datos, estadísticas descriptivas, distribuciones, correlaciones numéricas y comparación descriptiva de notas por departamento. La distribución de notas finales y demás indicadores ayuda a caracterizar variabilidad; la asociación entre el parcial y la nota final no se asume causal. Las puntuaciones están en escala 0–100, mientras participación y estrés usan escalas más cortas."),
-              styled_table([
-                  ["Indicador", "Media", "Mediana", "Desv. estándar"],
-                  *[[label, f"{df[col].mean():.2f}", f"{df[col].median():.2f}", f"{df[col].std():.2f}"]
-                    for col, label in [("Attendance (%)", "Asistencia (%)"), ("Midterm_Score", "Nota parcial"),
-                                       ("Final_Score", "Nota final"), ("Assignments_Avg", "Promedio tareas"),
-                                       ("Study_Hours_per_Week", "Horas estudio/semana")]],
-              ], [5.0*cm, 3.5*cm, 3.5*cm, 5.4*cm], font_size=7.5),
-              Spacer(1, 6),
-              Image(str(FIG / "eda_overview.png"), width=16.8*cm, height=6.7*cm),
-              P("Figura 2. Distribuciones de variables y correlaciones de Pearson. Final_Score presenta correlación cercana a cero con asistencia (-0.025), parcial (0.001), tareas (0.011) y horas de estudio (0.009) en esta fuente.", "Smallx"),
-              P("4. Preprocesamiento", "H1x"),
-              P("Se excluyeron Student_ID, nombres y correo por ser identificadores personales. Para predecir Final_Score se excluyeron también Total_Score y Grade, que contienen información derivada del desempeño final. La regresión usa diez predictores numéricos y seis categóricos. Los faltantes numéricos se imputan con mediana, las categorías con la moda, las variables numéricas se estandarizan y las categóricas se codifican con one-hot. Las transformaciones se ajustan en pipelines después de la partición 80/20, con semilla 42. El cuaderno 02 genera `data/processed/students_model_ready.csv` para inspección reproducible."),
-              P("5. Fundamentos matemáticos", "H1x"),
-              P("Regresión lineal. El modelo estima ŷ = β₀ + Σⱼ βⱼxⱼ y ajusta sus parámetros para minimizar Σᵢ(yᵢ − ŷᵢ)² en entrenamiento. MAE resume el error absoluto, RMSE da más peso a errores grandes y R² compara con la media del conjunto de entrenamiento."),
-              P("Gaussian Mixture Model. La densidad se expresa p(x) = Σₖ πₖ N(x | μₖ, Σₖ), donde πₖ son pesos de mezcla, μₖ medias y Σₖ matrices de covarianza. El ajuste por EM alterna responsabilidades de pertenencia y actualización de parámetros. El BIC penaliza complejidad (menor es preferible); silhouette resume separación y cohesión geométrica."),
-              P("SARSA. La actualización on-policy es Q(s,a) ← Q(s,a) + α[r + γQ(s′,a′) − Q(s,a)]. La acción a′ se elige según la política que se está ejecutando. La exploración ε-greedy permite probar acciones al inicio y se reduce gradualmente."),
-              P("6. Implementación y evaluación supervisada", "H1x"),
-              P("Se entrenó LinearRegression con 4.000 observaciones y se evaluó en una reserva de 1.000 observaciones. El modelo no agrega regularización, y se usa el ajuste por mínimos cuadrados de scikit-learn. Los resultados fueron MAE = %.3f, RMSE = %.3f y R² = %.3f. El R² negativo indica que, en esta partición, la regresión generaliza ligeramente peor que predecir siempre el promedio de entrenamiento. El error medio de casi 15 puntos limita su utilidad para estimaciones individuales. La figura muestra dispersión amplia y poca alineación con la diagonal." % (S["mae"], S["rmse"], S["r2"])),
-              Image(str(FIG / "regression_holdout.png"), width=12.4*cm, height=10.7*cm),
-              P("Figura 3. Predicción frente a nota observada en el conjunto de prueba.", "Smallx"),
-              P("La evaluación usa una partición aleatoria y no representa una predicción temporal. Las asociaciones de los coeficientes no deben interpretarse como efectos de asistencia, sueño u otras variables. Conviene medir una referencia y probar validación cruzada, evaluación temporal y variables mejor documentadas antes de proponer uso práctico."),
-              P("7. Aprendizaje no supervisado", "H1x"),
-              P("Se ajustó GMM a nueve indicadores de desempeño y hábitos, imputados por mediana y estandarizados. Se excluyeron Final_Score y Grade, que no se usaron como guía del modelo no supervisado. Se compararon de dos a diez componentes mediante BIC y silhouette; el BIC mínimo correspondió a %s componentes (%s). La silhouette fue %.3f, lo que indica que los grupos se solapan y su separación es débil. Los tamaños de los componentes, en orden de etiqueta, son: %s estudiantes." % (S["k"], f"{S['bic']:.1f}", S["silhouette"], S["cluster_sizes_text"]) ),
-              P("Parámetros de GMM: covarianza completa, semilla 42, regularización de covarianza 1e-5; tres inicializaciones para comparar componentes y cinco para el modelo seleccionado. El silhouette se calcula sobre una muestra aleatoria de hasta 2.000 registros."),
-              Image(str(FIG / "gmm_profiles.png"), width=15.2*cm, height=7.5*cm),
-              P("Figura 4. Medianas de cuatro variables en cada componente. Los números de componente son etiquetas arbitrarias.", "Smallx"),
-              P("Las medianas de horas de estudio abarcan de %.1f a %.1f por semana entre componentes. Las demás variables ayudan a describir cada perfil, aunque la silhouette baja indica amplio solapamiento. Esto debe leerse como perfil descriptivo de la muestra, no como clases naturales confirmadas. El número de componentes depende de la especificación gaussiana, la escala y la selección del modelo." % (S["study_hours_min"], S["study_hours_max"])),
-              P("8. Aprendizaje por refuerzo: entorno SARSA", "H1x"),
-              P("El entorno crea episodios de hasta diez acciones. El estado combina tres bandas de nota parcial (<60, 60–74, ≥75) y tres de asistencia (<60%, 60–79%, ≥80%). El agente elige repaso guiado, ejercicios o miniquiz. La respuesta esperada a cada acción depende de la banda de nota y asistencia; repaso, ejercicios y miniquiz tienen beneficios y costos supuestos. La mejora disminuye cerca de 100 y recibe ruido aleatorio. La recompensa es la mejora simulada en décimas menos el costo. El episodio termina al completar diez acciones o al alcanzar una nota simulada de 95."),
-              P("Beneficio esperado como fracción de la nota restante, antes del ajuste por asistencia", "H2x"),
-              styled_table([
-                  ["Banda de nota", "Repaso guiado", "Ejercicios", "Miniquiz"],
-                  ["Baja (<60)", "0.120", "0.075", "0.040"],
-                  ["Media (60-74)", "0.060", "0.105", "0.070"],
-                  ["Alta (≥75)", "0.030", "0.060", "0.115"],
-              ], [4.5*cm, 4.5*cm, 4.2*cm, 4.2*cm], font_size=7.5),
-              P("El ajuste adicional por asistencia (baja, media, alta) es: repaso [1.00, 0.92, 0.82], ejercicios [0.75, 1.00, 1.05] y miniquiz [0.60, 0.92, 1.05]. Los costos de esfuerzo son 0.018, 0.015 y 0.012 respectivamente. Son supuestos explícitos para que la mejor acción pueda variar según el estado; no se estimaron con datos de estudiantes."),
-              P("Se entrenó durante 700 episodios con α=0.15, γ=0.90, ε inicial=1, decaimiento 0.992 y ε mínimo 0.05. La recompensa promedio fue %.3f en los primeros 50 episodios y %.3f en los últimos 50. El retorno por episodio fluctúa. El comportamiento muestra aprendizaje bajo los supuestos implementados, no eficacia real del tutor." % (S["return_first"], S["return_last"])),
-              Image(str(FIG / "sarsa_rewards.png"), width=15.2*cm, height=7.3*cm),
-              P("Figura 5. Recompensa simulada por episodio y media móvil de 30 episodios.", "Smallx"),
-              P("Las transiciones y recompensas son supuestos ilustrativos, no estimaciones causales derivadas de datos longitudinales. Para evaluar un tutor real se necesitarían asignaciones de intervención, medidas antes y después, controles de seguridad y supervisión docente."),
-              P("9. Comparación, conclusiones y mejoras", "H1x"),
-              P("La regresión estima una variable continua, pero su capacidad predictiva fue baja en la reserva utilizada. GMM encontró dos componentes por BIC, con poca separación geométrica. SARSA aprendió en una dinámica artificial, cuyo retorno depende directamente de las recompensas elegidas. Estas métricas describen objetivos diferentes y no se comparan entre sí."),
-              P("Conclusiones principales", "H2x"),
-              P("• El dataset cumple los mínimos de tamaño, número de variables, tipos y necesidad de preprocesamiento, pero sus limitaciones de origen reducen la generalización.\n• La regresión lineal no aporta precisión suficiente para estimar calificaciones individuales con confianza.<br/>• Los perfiles GMM son exploratorios: la silhouette baja impide afirmar que existan grupos claramente separados.<br/>• SARSA demuestra interacción estado-acción-recompensa y actualización on-policy, pero no evalúa una intervención educativa real."),
-              P("Mejoras sugeridas: validar resultados en otro periodo o institución, documentar el cálculo de calificaciones, comparar regresión regularizada y árboles, medir desempeño por grupos con consentimiento y criterios éticos, estudiar robustez de GMM y diseñar una evaluación controlada antes de usar tutoría adaptativa."),
-              P("10. Referencias", "H1x"),
-              P("James, G., Witten, D., Hastie, T., & Tibshirani, R. (2021). <i>An introduction to statistical learning: With applications in R</i> (2nd ed.). Springer."),
-              P("Bishop, C. M. (2006). <i>Pattern recognition and machine learning</i>. Springer."),
-              P("Sutton, R. S., & Barto, A. G. (2018). <i>Reinforcement learning: An introduction</i> (2nd ed.). MIT Press."),
-              P("Géron, A. (2022). <i>Hands-on machine learning with Scikit-Learn, Keras, and TensorFlow</i> (3rd ed.). O’Reilly Media."),
-              P("Elhemaly, M. (s. f.). <i>Students Grading Dataset</i> [Conjunto de datos]. Kaggle. https://www.kaggle.com/datasets/mahmoudelhemaly/students-grading-dataset", "Smallx"),
-              P("Ramyfarouk81. (s. f.). <i>Student-Performance-Behavior</i> [Copia espejo del conjunto de datos]. GitHub. https://github.com/ramyfarouk81/Student-Performance-Behavior", "Smallx")]
-    doc.build(story)
+        ]
+    table.setStyle(TableStyle(commands))
+    return table
 
 
-def draw_paragraph(canvas, text, x, y_top, width, font=BODY_FONT, size=15, color=INK, leading=None):
-    style = ParagraphStyle("slide", fontName=font, fontSize=size, leading=leading or size*1.35,
-                           textColor=color, alignment=TA_LEFT, spaceAfter=0)
+def page_decor(canvas_obj, doc) -> None:
+    """Dibuja un encabezado y pie discretos en las páginas interiores."""
+    if doc.page == 1:
+        return
+    width, height = A4
+    canvas_obj.saveState()
+    canvas_obj.setFillColor(colors.HexColor(NAVY))
+    canvas_obj.rect(0, height - .38 * inch, width, .38 * inch, fill=1, stroke=0)
+    canvas_obj.setFont(BODY_FONT, 8)
+    canvas_obj.setFillColor(colors.HexColor(MUTED))
+    canvas_obj.drawString(1.8 * cm, .8 * cm, "LI22 · Machine Learning · Escenario 11")
+    canvas_obj.drawRightString(width - 1.8 * cm, .8 * cm, f"{doc.page}")
+    canvas_obj.restoreState()
+
+
+def build_report() -> None:
+    """Arma un informe con capítulos breves, figuras y referencias."""
+    path = DOCS / "informe_final.pdf"
+    doc = SimpleDocTemplate(
+        str(path), pagesize=A4, rightMargin=1.8 * cm, leftMargin=1.8 * cm,
+        topMargin=1.55 * cm, bottomMargin=1.45 * cm,
+        title="Rendimiento académico · LI22 · Escenario 11",
+        author="JIMENEZ CAMACHO RAUL",
+    )
+    story = []
+
+    # Portada
+    story += [Spacer(1, 1.15 * cm), para("LI22 · PROYECTO DE MACHINE LEARNING", "h2"),
+              para("Rendimiento<br/>académico", "title", markup=True),
+              para("Tres perspectivas: estimar, descubrir perfiles y aprender a elegir apoyos", "subtitle"),
+              Spacer(1, .55 * cm), Image(str(FIGURES / "portada_concepto.png"), width=17.3 * cm, height=5.2 * cm),
+              Spacer(1, .45 * cm), para("INFORME FINAL", "h2"),
+              report_table([
+                  ["Estudiante", "JIMENEZ CAMACHO RAUL"],
+                  ["Escenario", "11 · Rendimiento y apoyo académico"],
+                  ["Dataset", "Students Grading Dataset · 5.000 registros"],
+                  ["Métodos", "Regresión lineal · GMM · SARSA"],
+              ], [4.0 * cm, 13.2 * cm], font_size=9, header=False),
+              Spacer(1, .45 * cm), para("Universidad del Valle · 2026", "center"), PageBreak()]
+
+    # 1. Propósito y dataset
+    story += [para("01 · Pregunta y datos", "h1"),
+              para("¿Qué puede decirnos un conjunto de registros académicos sobre el rendimiento y las formas de apoyo? El trabajo responde a esa pregunta desde tres tareas distintas: predecir una nota continua, describir grupos sin usar una etiqueta y entrenar una política secuencial en una simulación."),
+              para("Tres objetivos", "h2"),
+              report_table([
+                  ["Enfoque", "Pregunta", "Salida"],
+                  ["Regresión lineal", "¿Qué tan cerca se estima Final_Score?", "Predicción numérica"],
+                  ["GMM", "¿Qué perfiles aparecen sin conocer la nota final?", "Componentes probabilísticos"],
+                  ["SARSA", "¿Qué actividad conviene probar en cada estado simulado?", "Política estado–acción"],
+              ], [3.2 * cm, 7.3 * cm, 6.7 * cm], font_size=7.9),
+              para("Revisión del dataset", "h2"),
+              para(f"Students Grading Dataset tiene {RESULTS['rows']:,} filas y {RESULTS['columns']} columnas: {RESULTS['numeric']} numéricas y {RESULTS['categorical']} categóricas. Cumple el mínimo de 5.000 registros, 13 variables, 10 numéricas y 3 categóricas indicado en la guía. Se utilizó el CSV completo; el CSV reducido ya presente en el repositorio se conservó como referencia."),
+              report_table([
+                  ["Comprobación", "Resultado"],
+                  ["Filas / columnas", f"{RESULTS['rows']:,} / {RESULTS['columns']}"],
+                  ["Tipos de variables", f"{RESULTS['numeric']} numéricas · {RESULTS['categorical']} categóricas"],
+                  ["Duplicados completos", str(RESULTS["duplicates"])],
+                  ["Valores ausentes", f"{RESULTS['missing_total']:,} en total"],
+              ], [6.0 * cm, 11.2 * cm], font_size=8.5),
+              para("El publicador afirma que son registros reales de un proveedor educativo privado, pero también declara haber añadido sesgo y enmascarado algunas columnas. No se aporta aquí documentación independiente del muestreo ni evidencia de representatividad. Por ello, se tratan como una muestra exploratoria y no como descripción de una institución o población general. La selección final debe confirmarse con el docente según el requisito de reserva."),
+              para("Fuente y trazabilidad", "h2"),
+              para("El dataset se atribuye a Mahmoud Elhemaly en Kaggle; el proyecto también conserva la referencia de una copia espejo en GitHub en data/raw/SOURCE.md. Las ligas y la nota de procedencia se incluyen al final del informe."),
+              PageBreak()]
+
+    # Diccionario de las 23 columnas solicitado por la guía del curso.
+    variable_meanings = {
+        "Student_ID": "Identificador del registro; se excluye como predictor.",
+        "First_Name": "Nombre; dato identificador, excluido del modelo.",
+        "Last_Name": "Apellido; dato identificador, excluido del modelo.",
+        "Email": "Correo; dato personal identificador, excluido del modelo.",
+        "Gender": "Categoría demográfica; predictor categórico.",
+        "Age": "Edad en años; predictor numérico.",
+        "Department": "Área académica; predictor categórico.",
+        "Attendance (%)": "Porcentaje de asistencia; predictor numérico.",
+        "Midterm_Score": "Puntuación parcial; predictor y estado inicial de SARSA.",
+        "Final_Score": "Calificación final; objetivo de regresión, excluida de GMM.",
+        "Assignments_Avg": "Promedio de tareas; predictor numérico.",
+        "Quizzes_Avg": "Promedio de cuestionarios; predictor numérico.",
+        "Participation_Score": "Puntuación de participación; predictor numérico.",
+        "Projects_Score": "Puntuación de proyectos; predictor numérico.",
+        "Total_Score": "Puntuación agregada; se excluye por fuga del objetivo.",
+        "Grade": "Categoría derivada de la nota; excluida por fuga del objetivo.",
+        "Study_Hours_per_Week": "Horas de estudio por semana; predictor numérico.",
+        "Extracurricular_Activities": "Participación extracurricular; predictor categórico.",
+        "Internet_Access_at_Home": "Acceso a internet en el hogar; predictor categórico.",
+        "Parent_Education_Level": "Nivel educativo de padres o tutores; predictor categórico.",
+        "Family_Income_Level": "Categoría de ingresos familiares; predictor categórico.",
+        "Stress_Level (1-10)": "Nivel declarado de estrés en escala 1–10; predictor numérico.",
+        "Sleep_Hours_per_Night": "Horas de sueño por noche; predictor numérico.",
+    }
+    variable_rows = [["Variable", "Tipo", "Descripción y uso"]]
+    for column in DATA.columns:
+        data_type = "Numérica" if pd.api.types.is_numeric_dtype(DATA[column]) else "Categórica / texto"
+        variable_rows.append([column, data_type, variable_meanings[column]])
+    story += [para("02 · Variables y significado", "h1"),
+              para("El archivo original contiene 23 columnas. Esta tabla conserva los nombres originales para que sea fácil relacionarla con el código; las identificaciones personales no pasan al modelo ni al CSV procesado."),
+              report_table(variable_rows, [4.0 * cm, 3.0 * cm, 10.2 * cm], font_size=7.5),
+              PageBreak()]
+
+    # 3. EDA y calidad de los datos
+    story += [para("03 · Explorar antes de modelar", "h1"),
+              para("Primero se revisaron tipos, faltantes, duplicados, estadística descriptiva, distribuciones y correlaciones. Las gráficas describen esta muestra; una correlación no demuestra que una variable cause otra."),
+              para("Estadísticas de algunos indicadores", "h2"),
+              report_table(
+                  [["Variable", "Media", "Mediana", "Desv. estándar"]]
+                  + [[label, f"{DATA[column].mean():.2f}", f"{DATA[column].median():.2f}", f"{DATA[column].std():.2f}"]
+                     for column, label in [
+                         ("Attendance (%)", "Asistencia (%)"),
+                         ("Midterm_Score", "Nota parcial"),
+                         ("Final_Score", "Nota final"),
+                         ("Assignments_Avg", "Promedio de tareas"),
+                         ("Study_Hours_per_Week", "Horas de estudio / semana"),
+                     ]],
+                  [6.2 * cm, 3.2 * cm, 3.2 * cm, 4.8 * cm], font_size=7.7,
+              ),
+              Image(str(FIGURES / "valores_faltantes.png"), width=13.0 * cm, height=6.4 * cm),
+              para(f"El archivo contiene {RESULTS['missing_attendance']} faltantes en asistencia, {RESULTS['missing_assignments']} en tareas y {RESULTS['missing_parent_education']} en educación parental. En la preparación, la mediana o la moda se calcula con los datos de entrenamiento dentro del pipeline de regresión." , "small"),
+              Image(str(FIGURES / "eda_resumen.png"), width=17.0 * cm, height=7.0 * cm),
+              para(f"Correlación de Pearson con Final_Score: parcial r={RESULTS['corr_midterm']:.3f}; asistencia r={RESULTS['corr_attendance']:.3f}; tareas r={RESULTS['corr_assignments']:.3f}; horas de estudio r={RESULTS['corr_study']:.3f}. Las asociaciones son muy débiles en esta muestra y anticipan el bajo poder predictivo de la regresión lineal.", "small"),
+              PageBreak()]
+
+    # 4. Preparación y modelo supervisado
+    story += [para("04 · Preparación y regresión lineal", "h1"),
+              para("El modelo supervisado usa como objetivo Final_Score. Para evitar fuga de información se retiraron Student_ID, nombre, correo, Total_Score y Grade. La partición aleatoria y reproducible reservó 80% para entrenamiento (4.000 filas) y 20% para prueba (1.000)."),
+              report_table([
+                  ["Paso", "Tratamiento"],
+                  ["Variables numéricas", "Mediana para faltantes; estandarización"],
+                  ["Variables categóricas", "Moda para faltantes; codificación one-hot"],
+                  ["Evaluación", "Conjunto de prueba separado; random_state=42"],
+                  ["Implementación", "Pipeline de scikit-learn: transforma y ajusta sin filtrar prueba"],
+              ], [4.5 * cm, 12.7 * cm], font_size=8.4),
+              para("Modelo y métricas", "h2"),
+              para("La regresión estima ŷ = β₀ + Σⱼ βⱼxⱼ minimizando la suma de errores cuadrados en el entrenamiento. MAE es el error absoluto promedio en puntos; RMSE penaliza más los errores grandes; R² compara con la predicción constante de la media."),
+              report_table([
+                  ["MAE", "RMSE", "R²", "Lectura"],
+                  [f"{RESULTS['mae']:.2f}", f"{RESULTS['rmse']:.2f}", f"{RESULTS['r2']:.3f}", "R² < 0: peor que la referencia media en esta prueba"],
+              ], [2.3 * cm, 2.6 * cm, 2.2 * cm, 10.1 * cm], font_size=8.4),
+              Image(str(FIGURES / "regresion_prueba.png"), width=12.0 * cm, height=8.8 * cm),
+              para("MAE cercano a 15 puntos y R² negativo indican que este modelo no estima con precisión suficiente para decisiones individuales. La división es aleatoria, no temporal; las asociaciones entre predictores y nota no deben interpretarse como efectos causales.", "small"),
+              PageBreak()]
+
+    # 4. Agrupamiento
+    story += [para("05 · Perfiles exploratorios con GMM", "h1"),
+              para("Gaussian Mixture Model representa los datos como una mezcla p(x)=ΣₖπₖN(x|μₖ,Σₖ). El algoritmo EM estima los pesos, medias y covarianzas a partir de pertenencias probabilísticas. Se utilizaron nueve variables numéricas: asistencia, parcial, tareas, quizzes, participación, proyectos, horas de estudio, estrés y sueño."),
+              para("Final_Score y Grade quedan excluidos de GMM. Se compararon K=2…10 mediante BIC; se seleccionó el valor menor. Se estandarizaron variables, se imputaron faltantes por mediana y se usó covarianza completa, semilla 42 y regularización 1e−5. La comparación tuvo 3 inicializaciones; el modelo elegido, 5. Silhouette se calculó en una muestra de hasta 2.000 filas."),
+              Image(str(FIGURES / "gmm_bic.png"), width=13.6 * cm, height=7.7 * cm),
+              report_table([
+                  ["K elegido", "BIC", "Silhouette", "Tamaño de componentes (en orden de etiqueta)"],
+                  [str(RESULTS["k"]), f"{RESULTS['bic']:.1f}", f"{RESULTS['silhouette']:.3f}", RESULTS["cluster_sizes_text"]],
+              ], [2.4 * cm, 3.0 * cm, 3.0 * cm, 8.8 * cm], font_size=8.1),
+              Image(str(FIGURES / "gmm_perfiles.png"), width=12.2 * cm, height=7.6 * cm),
+              para("La silhouette de aproximadamente cero indica componentes con amplio solapamiento. El mapa compara medianas normalizadas dentro de cada variable; no muestra efectos ni categorías reales. El agrupamiento sirve para describir la muestra, no para etiquetar estudiantes.", "small"),
+              PageBreak()]
+
+    # 5. Aprendizaje por refuerzo
+    action_names = ["Repaso guiado", "Ejercicios", "Miniquiz"]
+    policy_ids = np.argmax(q_values, axis=2)
+    state_names = ["Baja", "Media", "Alta"]
+    policy_rows = [["Nota \\ Asistencia", "Baja", "Media", "Alta"]]
+    for score_band, score_name in enumerate(state_names):
+        policy_rows.append([score_name] + [action_names[policy_ids[score_band, a]] for a in range(3)])
+    story += [para("06 · Tutor simulado con SARSA", "h1"),
+              para("SARSA es un método tabular on-policy. Actualiza Q(s,a) ← Q(s,a)+α[r+γQ(s′,a′)−Q(s,a)]; la siguiente acción a′ se elige con la misma política epsilon-greedy que se está entrenando."),
+              report_table([
+                  ["Elemento", "Definición en esta simulación"],
+                  ["Estado", "3 bandas de nota parcial (<60, 60–74, ≥75) × 3 de asistencia (<60%, 60–79%, ≥80%)"],
+                  ["Acciones", "Repaso guiado · ejercicios · miniquiz"],
+                  ["Recompensa", "Mejora simulada de nota ÷ 10 menos costo de esfuerzo"],
+                  ["Fin del episodio", "10 pasos o nota simulada ≥95"],
+                  ["Entrenamiento", "700 episodios · α=.15 · γ=.90 · ε=1 · decaimiento=.992 · mínimo=.05"],
+              ], [4.1 * cm, 13.1 * cm], font_size=8.1),
+              para("Supuestos de respuesta del entorno", "h2"),
+              para("La mejora esperada se calcula como fracción de la distancia a 100. Para notas bajas, medias y altas, los beneficios base de repaso son .120/.060/.030; ejercicios .075/.105/.060; miniquiz .040/.070/.115. Se multiplican por factores de asistencia (repaso: 1.00/.92/.82; ejercicios: .75/1.00/1.05; miniquiz: .60/.92/1.05). Los costos son .018, .015 y .012. Se agrega ruido normal con desviación 1.4 a la nota simulada."),
+              Image(str(FIGURES / "sarsa_recompensa.png"), width=14.4 * cm, height=7.3 * cm),
+              report_table(policy_rows, [4.3 * cm, 4.3 * cm, 4.3 * cm, 4.3 * cm], font_size=8.0),
+              para(f"El retorno promedio en los primeros 50 episodios fue {RESULTS['return_first']:.2f}; en los últimos 50 fue {RESULTS['return_last']:.2f}. No se observa una mejora sostenida entre esas ventanas. El comportamiento y la política dependen de las transiciones y recompensas supuestas en el código, no de intervenciones medidas en alumnos.", "small"),
+              PageBreak()]
+
+    # 6. Conclusiones y referencias
+    story += [para("07 · Conclusiones y siguientes pasos", "h1"),
+              report_table([
+                  ["Método", "Resultado", "Qué significa"],
+                  ["Regresión", f"MAE {RESULTS['mae']:.2f} · R² {RESULTS['r2']:.3f}", "Capacidad predictiva insuficiente en la prueba."],
+                  ["GMM", f"K={RESULTS['k']} · silhouette {RESULTS['silhouette']:.3f}", "Perfiles solapados; lectura solo descriptiva."],
+                  ["SARSA", f"{RESULTS['return_first']:.2f} → {RESULTS['return_last']:.2f}", "Aprendizaje ilustrado dentro de un entorno simulado."],
+              ], [3.0 * cm, 5.2 * cm, 9.0 * cm], font_size=8),
+              para("Conclusiones", "h2"),
+              para("• El dataset satisface el tamaño y variedad mínimos solicitados, aunque el publicador reconoce sesgo incorporado y columnas enmascaradas, lo que limita la generalización.<br/>• La regresión lineal no supera la referencia promedio; no conviene usarla para pronosticar el desempeño de una persona.<br/>• Los grupos GMM no tienen fronteras claras en esta representación.<br/>• SARSA enseña el ciclo estado–acción–recompensa en código, pero no prueba que un tutor real mejore las calificaciones.", "bullet", markup=True),
+              para("Siguientes pasos", "h2"),
+              para("Confirmar con el docente la reserva del dataset y la aceptación de esta fuente; revisar cómo se construyeron las notas; validar en otro periodo o institución; comparar regresión regularizada y modelos no lineales; evaluar errores por subgrupos con salvaguardas; y estudiar una intervención educativa con consentimiento, supervisión y medición controlada."),
+              para("Referencias", "h2"),
+              para("Bishop, C. M. (2006). <i>Pattern recognition and machine learning</i>. Springer.", "small", markup=True),
+              para("Géron, A. (2022). <i>Hands-on machine learning with Scikit-Learn, Keras, and TensorFlow</i> (3.ª ed.). O’Reilly Media.", "small", markup=True),
+              para("James, G., Witten, D., Hastie, T., & Tibshirani, R. (2021). <i>An introduction to statistical learning: With applications in R</i> (2.ª ed.). Springer.", "small", markup=True),
+              para("Sutton, R. S., & Barto, A. G. (2018). <i>Reinforcement learning: An introduction</i> (2.ª ed.). MIT Press.", "small", markup=True),
+              para("Elhemaly, M. (s. f.). <i>Students Grading Dataset</i> [Conjunto de datos]. Kaggle. https://www.kaggle.com/datasets/mahmoudelhemaly/students-grading-dataset", "small", markup=True),
+              para("Ramyfarouk81. (s. f.). <i>Student-Performance-Behavior</i> [Copia espejo]. GitHub. https://github.com/ramyfarouk81/Student-Performance-Behavior", "small", markup=True),
+              para("Nota de procedencia: consulta data/raw/SOURCE.md y confirma con el docente la reserva del conjunto antes de la entrega final.", "small")]
+
+    doc.build(story, onFirstPage=page_decor, onLaterPages=page_decor)
+
+
+# -----------------------------------------------------------------------------
+# Presentación apaisada de 16:9: una idea principal por diapositiva
+# -----------------------------------------------------------------------------
+SLIDE_W, SLIDE_H = 13.333 * inch, 7.5 * inch
+
+
+def draw_round_rect(c, x, y, width, height, fill, radius=12, stroke=None):
+    c.setFillColor(colors.HexColor(fill))
+    c.setStrokeColor(colors.HexColor(stroke or fill))
+    c.roundRect(x, y, width, height, radius, fill=1, stroke=bool(stroke))
+
+
+def draw_para(c, text: str, x: float, top: float, width: float, size=16, color=INK, leading=None, bold=False):
+    style = ParagraphStyle(
+        f"slide_{size}_{bold}", fontName=BOLD_FONT if bold else BODY_FONT,
+        fontSize=size, leading=leading or size * 1.35, textColor=colors.HexColor(color),
+        alignment=TA_LEFT, spaceAfter=0,
+    )
     p = Paragraph(text, style)
-    w, h = p.wrap(width, 1000)
-    p.drawOn(canvas, x, y_top-h)
-    return h
+    _, height = p.wrap(width, SLIDE_H)
+    p.drawOn(c, x, top - height)
+    return height
 
 
-def make_presentation():
-    path = OUT / "Presentacion.pdf"
-    w, h = landscape(A4)
-    c = __import__("reportlab.pdfgen.canvas", fromlist=["Canvas"]).Canvas(str(path), pagesize=(w,h), pageCompression=1)
-    c.setTitle("Presentación - Predicción de rendimiento académico - caso 11")
-    slides = [
-        ("Predicción de rendimiento académico", ["LI22 - Proyecto de Machine Learning", "Escenario 11 | Jimenez Camacho Raul", "Regresión lineal - GMM - SARSA"], None),
-        ("Pregunta y datos", ["5.000 registros y 23 variables académicas, demográficas y de hábitos.", "Objetivo supervisado: estimar Final_Score.", "Faltantes: asistencia 516, tareas 517, educación parental 1.794.", "La fuente advierte anonimización y sesgos añadidos."], "missing_values.png"),
-        ("Preparación y exploración", ["Se excluyen identificadores personales.", "Total_Score y Grade quedan fuera de los predictores para evitar fuga.", "Mediana y moda para imputación; escalado y one-hot dentro de pipelines.", "Las correlaciones observadas con la nota final son cercanas a cero."], "eda_overview.png"),
-        ("Regresión lineal", ["Partición: 4.000 entrenamiento / 1.000 prueba.", f"MAE {S['mae']:.2f} | RMSE {S['rmse']:.2f} | R² {S['r2']:.3f}", "R² negativo: en esta reserva, la media predice ligeramente mejor.", "Error cercano a 15 puntos: utilidad individual limitada."], "regression_holdout.png"),
-        ("Perfiles con GMM", [f"BIC seleccionó {S['k']} componentes entre 2 y 10.", f"Silhouette {S['silhouette']:.3f}: separación débil.", f"Tamaños por componente: {S['cluster_sizes_text']}.", "Los perfiles son exploratorios y sus etiquetas arbitrarias."], "gmm_profiles.png"),
-        ("Tutor simulado con SARSA", ["Estado: bandas de nota y asistencia.", "Acciones: repaso guiado, ejercicios y miniquiz.", "Recompensa: mejora simulada menos costo de esfuerzo.", f"Media recompensa primeros/últimos 50 episodios: {S['return_first']:.2f} / {S['return_last']:.2f}.", "Los resultados dependen de supuestos escritos, no son efecto real de tutoría."], "sarsa_rewards.png"),
-        ("Lectura integrada", ["La regresión no generaliza con precisión suficiente.", "GMM describe perfiles con alta superposición.", "SARSA demuestra aprendizaje secuencial dentro de una simulación.", "Las tres métricas evalúan objetivos distintos."], None),
-        ("Conclusiones y próximos pasos", ["Validar con datos de otro periodo o institución.", "Revisar cómo se construyen las calificaciones y probar alternativas.", "Medir sesgo y desempeño por grupos con salvaguardas éticas.", "Evaluar tutoría real de forma controlada y con supervisión humana.", "Referencias: James et al. (2021); Bishop (2006); Sutton & Barto (2018)."], None),
+def slide_base(c, number: int, title: str, kicker: str = "CASO 11 · RENDIMIENTO ACADÉMICO"):
+    c.setFillColor(colors.HexColor(PAPER)); c.rect(0, 0, SLIDE_W, SLIDE_H, fill=1, stroke=0)
+    c.setFillColor(colors.HexColor(NAVY)); c.rect(0, SLIDE_H - .15 * inch, SLIDE_W, .15 * inch, fill=1, stroke=0)
+    c.setFillColor(colors.HexColor(TEAL)); c.setFont(BOLD_FONT, 8.5)
+    c.drawString(.62 * inch, SLIDE_H - .55 * inch, kicker)
+    draw_para(c, title, .62 * inch, SLIDE_H - .76 * inch, 11.9 * inch, size=25, color=NAVY, leading=29, bold=True)
+    c.setFillColor(colors.HexColor(MUTED)); c.setFont(BODY_FONT, 8.5)
+    c.drawString(.62 * inch, .35 * inch, "LI22 · Proyecto de Machine Learning · JIMENEZ CAMACHO RAUL")
+    c.drawRightString(SLIDE_W - .62 * inch, .35 * inch, f"{number:02d} / 08")
+
+
+def draw_metric(c, x, y, width, label, value, note, accent=BLUE):
+    draw_round_rect(c, x, y, width, 1.15 * inch, WHITE, radius=11, stroke="#E0E6E9")
+    c.setFillColor(colors.HexColor(accent)); c.roundRect(x, y, .07 * inch, 1.15 * inch, .03 * inch, fill=1, stroke=0)
+    c.setFillColor(colors.HexColor(MUTED)); c.setFont(BOLD_FONT, 9)
+    c.drawString(x + .22 * inch, y + .82 * inch, label.upper())
+    c.setFillColor(colors.HexColor(NAVY)); c.setFont(BOLD_FONT, 23)
+    c.drawString(x + .22 * inch, y + .39 * inch, value)
+    c.setFillColor(colors.HexColor(MUTED)); c.setFont(BODY_FONT, 8)
+    c.drawRightString(x + width - .18 * inch, y + .16 * inch, note)
+
+
+def draw_bullet_block(c, bullets: list[str], x: float, top: float, width: float, size=15, gap=.19 * inch):
+    y = top
+    for bullet in bullets:
+        c.setFillColor(colors.HexColor(TEAL)); c.circle(x + .045 * inch, y - .13 * inch, .045 * inch, fill=1, stroke=0)
+        height = draw_para(c, bullet, x + .19 * inch, y, width - .19 * inch, size=size, leading=size * 1.37)
+        y -= height + gap
+
+
+def build_presentation() -> None:
+    """Genera ocho diapositivas horizontales para exponer en clase."""
+    path = DOCS / "presentacion.pdf"
+    c = canvas.Canvas(str(path), pagesize=(SLIDE_W, SLIDE_H), pageCompression=1)
+    c.setTitle("Rendimiento académico · LI22 · Escenario 11")
+    c.setAuthor("JIMENEZ CAMACHO RAUL")
+
+    # 1. Portada visual con una idea y una línea de lectura.
+    c.setFillColor(colors.HexColor(NAVY)); c.rect(0, 0, SLIDE_W, SLIDE_H, fill=1, stroke=0)
+    c.setFillColor(colors.HexColor(TEAL)); c.roundRect(.72 * inch, 6.43 * inch, 1.2 * inch, .09 * inch, .045 * inch, fill=1, stroke=0)
+    draw_para(c, "LI22 · PROYECTO DE MACHINE LEARNING", .72 * inch, 6.12 * inch, 6.8 * inch, size=10, color="#B9D7D3", bold=True)
+    draw_para(c, "Rendimiento<br/>académico", .72 * inch, 5.48 * inch, 6.5 * inch, size=36, color=WHITE, leading=42, bold=True)
+    draw_para(c, "Estimar una nota · descubrir perfiles · aprender una política de apoyo", .74 * inch, 3.45 * inch, 6.2 * inch, size=15, color="#D7E1E5", leading=21)
+    c.drawImage(str(FIGURES / "portada_concepto.png"), 7.0 * inch, 2.1 * inch, width=5.7 * inch, height=2.3 * inch, preserveAspectRatio=True, anchor="c", mask="auto")
+    draw_round_rect(c, .72 * inch, 1.35 * inch, 5.65 * inch, .68 * inch, "#27445A", radius=10)
+    c.setFillColor(colors.HexColor(WHITE)); c.setFont(BOLD_FONT, 11)
+    c.drawString(.95 * inch, 1.75 * inch, "ESCENARIO 11  ·  JIMENEZ CAMACHO RAUL")
+    c.setFillColor(colors.HexColor("#B9C8CF")); c.setFont(BODY_FONT, 9)
+    c.drawString(.95 * inch, 1.49 * inch, "Universidad del Valle · 2026")
+    c.setFillColor(colors.HexColor("#B9C8CF")); c.setFont(BODY_FONT, 8)
+    c.drawRightString(SLIDE_W - .62 * inch, .4 * inch, "01 / 08")
+    c.showPage()
+
+    # 2. Dataset y calidad.
+    slide_base(c, 2, "El conjunto cumple los mínimos; su origen limita el alcance")
+    draw_metric(c, .62 * inch, 4.82 * inch, 2.35 * inch, "Registros", f"{RESULTS['rows']:,}", "CSV completo")
+    draw_metric(c, 3.08 * inch, 4.82 * inch, 2.35 * inch, "Variables", str(RESULTS["columns"]), f"{RESULTS['numeric']} num. · {RESULTS['categorical']} cat.", TEAL)
+    draw_metric(c, 5.54 * inch, 4.82 * inch, 2.35 * inch, "Duplicados", str(RESULTS["duplicates"]), "filas completas", GOLD)
+    draw_round_rect(c, 8.18 * inch, 1.15 * inch, 4.53 * inch, 4.85 * inch, WHITE, radius=12, stroke="#E0E6E9")
+    c.drawImage(str(FIGURES / "valores_faltantes.png"), 8.38 * inch, 3.0 * inch, width=4.1 * inch, height=2.5 * inch, preserveAspectRatio=True, anchor="c", mask="auto")
+    draw_para(c, "El publicador afirma que son datos reales, pero reconoce sesgo añadido y columnas enmascaradas. No hay documentación independiente que confirme representatividad.", 8.45 * inch, 2.5 * inch, 3.95 * inch, size=11, color=INK, leading=15)
+    draw_para(c, "Antes de entregar: confirmar con el docente la reserva y aceptación de la fuente.", .72 * inch, 3.95 * inch, 6.7 * inch, size=17, color=NAVY, leading=23, bold=True)
+    draw_bullet_block(c, ["5.000 filas y 23 columnas", "12 variables numéricas · 11 categóricas", "Faltantes sobre todo en asistencia, tareas y educación parental"], .78 * inch, 3.13 * inch, 6.7 * inch, size=13)
+    c.showPage()
+
+    # 3. EDA.
+    slide_base(c, 3, "Las relaciones lineales observadas con la nota son casi nulas")
+    draw_round_rect(c, .62 * inch, 1.12 * inch, 6.05 * inch, 5.15 * inch, WHITE, radius=12, stroke="#E0E6E9")
+    c.drawImage(str(FIGURES / "distribuciones.png"), .78 * inch, 3.68 * inch, width=5.7 * inch, height=2.32 * inch, preserveAspectRatio=True, anchor="c", mask="auto")
+    c.drawImage(str(FIGURES / "correlaciones.png"), 1.38 * inch, 1.3 * inch, width=4.65 * inch, height=2.35 * inch, preserveAspectRatio=True, anchor="c", mask="auto")
+    draw_para(c, "Correlación con Final_Score", 7.12 * inch, 5.53 * inch, 4.7 * inch, size=14, color=TEAL, bold=True)
+    draw_bullet_block(c, [
+        f"Nota parcial: r = {RESULTS['corr_midterm']:.3f}",
+        f"Asistencia: r = {RESULTS['corr_attendance']:.3f}",
+        f"Tareas: r = {RESULTS['corr_assignments']:.3f}",
+        f"Horas de estudio: r = {RESULTS['corr_study']:.3f}",
+    ], 7.12 * inch, 4.97 * inch, 5.0 * inch, size=15, gap=.15 * inch)
+    draw_round_rect(c, 7.1 * inch, 1.4 * inch, 5.0 * inch, 1.05 * inch, "#E5F0EE", radius=10)
+    draw_para(c, "Esto explica por qué la regresión lineal logra poco poder predictivo en esta muestra.", 7.4 * inch, 2.15 * inch, 4.4 * inch, size=13, color=NAVY, leading=18, bold=True)
+    c.showPage()
+
+    # 4. Preparación.
+    slide_base(c, 4, "Preparamos las variables sin dejar que la prueba filtre al modelo")
+    steps = [
+        ("01", "Excluir", "ID, nombre, correo, Total_Score y Grade", BLUE),
+        ("02", "Separar", "80% entrenamiento · 20% prueba", TEAL),
+        ("03", "Transformar", "Mediana y escala para numéricas; moda y one-hot para categorías", GOLD),
+        ("04", "Ajustar", "Pipeline de scikit-learn con semilla 42", BLUE),
     ]
-    for idx, (title, bullets, image_file) in enumerate(slides, start=1):
-        c.setFillColor(colors.HexColor("#F5F8FB")); c.rect(0, 0, w, h, fill=1, stroke=0)
-        c.setFillColor(NAVY); c.rect(0, h-1.12*cm, w, 1.12*cm, fill=1, stroke=0)
-        c.setFillColor(colors.white); c.setFont(BOLD_FONT, 20); c.drawString(1.3*cm, h-.78*cm, title)
-        c.setFillColor(BLUE); c.roundRect(1.3*cm, h-1.65*cm, 1.0*cm, .14*cm, .07*cm, fill=1, stroke=0)
-        content_y = h-2.1*cm
-        text_width = w*.48 if image_file else w-2.8*cm
-        for bullet in bullets:
-            c.setFillColor(TEAL); c.circle(1.55*cm, content_y-4, 3, fill=1, stroke=0)
-            height = draw_paragraph(c, bullet, 1.9*cm, content_y, text_width-1.9*cm,
-                                    size=15 if idx == 1 else 13.2, color=INK, leading=18)
-            content_y -= height + .55*cm
-        if image_file:
-            c.drawImage(str(FIG / image_file), w*.56, 2.0*cm, width=w*.39, height=h-4.0*cm,
-                        preserveAspectRatio=True, anchor="c", mask="auto")
-        if idx == 1:
-            c.setFillColor(GRAY); c.setFont(BODY_FONT, 12); c.drawCentredString(w/2, 2.2*cm, "Universidad del Valle | 30 de noviembre de 2026")
-        c.setFillColor(GRAY); c.setFont(BODY_FONT, 8); c.drawRightString(w-1.0*cm, .65*cm, f"LI22 - {idx}/{len(slides)}")
-        c.showPage()
+    x_positions = [.72, 3.9, 7.08, 10.26]
+    for x, (number, title, detail, color) in zip(x_positions, steps):
+        draw_round_rect(c, x * inch, 2.45 * inch, 2.35 * inch, 2.55 * inch, WHITE, radius=13, stroke="#E0E6E9")
+        c.setFillColor(colors.HexColor(color)); c.circle((x + .36) * inch, 4.57 * inch, .22 * inch, fill=1, stroke=0)
+        c.setFillColor(colors.white if color != GOLD else colors.HexColor(NAVY)); c.setFont(BOLD_FONT, 9)
+        c.drawCentredString((x + .36) * inch, 4.54 * inch, number)
+        draw_para(c, title, (x + .22) * inch, 4.05 * inch, 1.95 * inch, size=17, color=NAVY, bold=True)
+        draw_para(c, detail, (x + .22) * inch, 3.45 * inch, 1.95 * inch, size=11, color=INK, leading=15)
+    for x in [3.37, 6.55, 9.73]:
+        c.setFillColor(colors.HexColor(MUTED)); c.setFont(BOLD_FONT, 16); c.drawCentredString(x * inch, 3.55 * inch, "→")
+    draw_round_rect(c, .72 * inch, 1.25 * inch, 11.9 * inch, .78 * inch, "#E5F0EE", radius=10)
+    draw_para(c, "La imputación, el escalado y la codificación se ajustan dentro del pipeline usando solo el conjunto de entrenamiento.", .98 * inch, 1.82 * inch, 11.4 * inch, size=12, color=NAVY, leading=16, bold=True)
+    c.showPage()
+
+    # 5. Regresión.
+    slide_base(c, 5, "La regresión no supera la referencia de predecir el promedio")
+    draw_metric(c, .72 * inch, 4.75 * inch, 2.25 * inch, "MAE", f"{RESULTS['mae']:.2f}", "puntos promedio")
+    draw_metric(c, 3.1 * inch, 4.75 * inch, 2.25 * inch, "RMSE", f"{RESULTS['rmse']:.2f}", "puntos", TEAL)
+    draw_metric(c, 5.48 * inch, 4.75 * inch, 2.25 * inch, "R²", f"{RESULTS['r2']:.3f}", "negativo", GOLD)
+    draw_round_rect(c, 8.02 * inch, 1.16 * inch, 4.65 * inch, 5.05 * inch, WHITE, radius=12, stroke="#E0E6E9")
+    c.drawImage(str(FIGURES / "regresion_prueba.png"), 8.25 * inch, 2.2 * inch, width=4.18 * inch, height=3.45 * inch, preserveAspectRatio=True, anchor="c", mask="auto")
+    draw_para(c, "Cada punto representa una observación de prueba; la diagonal sería una estimación perfecta.", 8.35 * inch, 2.03 * inch, 4.0 * inch, size=10, color=MUTED)
+    draw_para(c, "¿Qué significa?", .82 * inch, 3.92 * inch, 6.4 * inch, size=18, color=TEAL, bold=True)
+    draw_bullet_block(c, ["El error absoluto típico ronda los 15 puntos.", "R² < 0: esta reserva se predice peor que con el promedio de entrenamiento.", "La precisión no alcanza para pronósticos individuales."], .82 * inch, 3.35 * inch, 6.65 * inch, size=13, gap=.18 * inch)
+    c.showPage()
+
+    # 6. GMM.
+    slide_base(c, 6, "GMM elige seis componentes, pero los perfiles se solapan")
+    draw_metric(c, .72 * inch, 4.85 * inch, 2.4 * inch, "Componentes", str(RESULTS["k"]), "mínimo BIC")
+    draw_metric(c, 3.25 * inch, 4.85 * inch, 2.4 * inch, "Silhouette", f"{RESULTS['silhouette']:.3f}", "separación débil", GOLD)
+    draw_round_rect(c, 6.25 * inch, 1.17 * inch, 6.4 * inch, 5.08 * inch, WHITE, radius=12, stroke="#E0E6E9")
+    c.drawImage(str(FIGURES / "gmm_bic.png"), 6.48 * inch, 3.5 * inch, width=5.95 * inch, height=2.3 * inch, preserveAspectRatio=True, anchor="c", mask="auto")
+    c.drawImage(str(FIGURES / "gmm_perfiles.png"), 7.45 * inch, 1.34 * inch, width=4.1 * inch, height=2.05 * inch, preserveAspectRatio=True, anchor="c", mask="auto")
+    draw_para(c, "Final_Score y Grade no entran al agrupamiento. Se comparó K=2…10; BIC menor favorece el modelo seleccionado.", .78 * inch, 4.1 * inch, 5.0 * inch, size=14, color=NAVY, leading=20, bold=True)
+    draw_para(c, "La silhouette cercana a cero muestra que los grupos no están claramente separados. Sirven como resumen exploratorio de esta muestra.", .78 * inch, 2.85 * inch, 5.0 * inch, size=13, color=INK, leading=18)
+    c.showPage()
+
+    # 7. SARSA.
+    slide_base(c, 7, "SARSA aprende dentro de un tutor; la mejora no es evidencia real")
+    draw_round_rect(c, .62 * inch, 3.5 * inch, 5.15 * inch, 2.55 * inch, WHITE, radius=12, stroke="#E0E6E9")
+    c.drawImage(str(FIGURES / "sarsa_recompensa.png"), .82 * inch, 3.68 * inch, width=4.75 * inch, height=2.2 * inch, preserveAspectRatio=True, anchor="c", mask="auto")
+    draw_round_rect(c, 5.98 * inch, 3.5 * inch, 6.68 * inch, 2.55 * inch, WHITE, radius=12, stroke="#E0E6E9")
+    c.drawImage(str(FIGURES / "sarsa_politica.png"), 6.28 * inch, 3.69 * inch, width=6.08 * inch, height=2.15 * inch, preserveAspectRatio=True, anchor="c", mask="auto")
+    draw_metric(c, .72 * inch, 1.5 * inch, 2.7 * inch, "Estado", "3 × 3", "nota × asistencia", BLUE)
+    draw_metric(c, 3.55 * inch, 1.5 * inch, 2.7 * inch, "Acciones", "3", "repaso · práctica · quiz", TEAL)
+    draw_metric(c, 6.38 * inch, 1.5 * inch, 2.7 * inch, "Episodios", "700", "α=.15 · γ=.90", GOLD)
+    draw_round_rect(c, 9.2 * inch, 1.5 * inch, 3.45 * inch, 1.15 * inch, "#F5EBD6", radius=10)
+    draw_para(c, f"Retorno primeros / últimos 50: {RESULTS['return_first']:.2f} / {RESULTS['return_last']:.2f}", 9.42 * inch, 2.39 * inch, 3.0 * inch, size=11, color=NAVY, leading=15, bold=True)
+    draw_para(c, "La respuesta de cada actividad y su costo son supuestos didácticos escritos en el código; la curva refleja esos supuestos.", .76 * inch, 1.08 * inch, 11.9 * inch, size=11, color=MUTED, leading=15)
+    c.showPage()
+
+    # 8. Síntesis.
+    slide_base(c, 8, "Una demostración reproducible, todavía lejos de un uso real")
+    cards = [
+        ("REGRESIÓN", "R² negativo", "No estima la nota con precisión suficiente.", BLUE),
+        ("GMM", "Solapamiento", "Perfiles descriptivos, sin fronteras claras.", TEAL),
+        ("SARSA", "Simulación", "Demuestra el método, no una intervención real.", GOLD),
+    ]
+    for idx, (title, bold, note, accent) in enumerate(cards):
+        x = (.72 + idx * 4.05) * inch
+        draw_round_rect(c, x, 3.78 * inch, 3.72 * inch, 1.72 * inch, WHITE, radius=13, stroke="#E0E6E9")
+        c.setFillColor(colors.HexColor(accent)); c.roundRect(x, 3.78 * inch, .075 * inch, 1.72 * inch, .03 * inch, fill=1, stroke=0)
+        draw_para(c, title, x + .27 * inch, 5.15 * inch, 3.15 * inch, size=9, color=TEAL, bold=True)
+        draw_para(c, bold, x + .27 * inch, 4.78 * inch, 3.15 * inch, size=19, color=NAVY, bold=True)
+        draw_para(c, note, x + .27 * inch, 4.25 * inch, 3.15 * inch, size=11.5, color=INK, leading=15)
+    draw_para(c, "Para avanzar", .75 * inch, 3.22 * inch, 3.0 * inch, size=15, color=TEAL, bold=True)
+    draw_bullet_block(c, [
+        "Validar la fuente y repetir el análisis en otro periodo o institución.",
+        "Probar modelos adicionales y revisar errores por grupos.",
+        "Cualquier apoyo debe evaluarse con docentes, consentimiento y supervisión humana.",
+    ], .82 * inch, 2.72 * inch, 11.8 * inch, size=12.5, gap=.1 * inch)
+    draw_para(c, "Fuentes de método: James et al. (2021) · Bishop (2006) · Sutton & Barto (2018). Datos: Elhemaly, Students Grading Dataset (Kaggle).", .75 * inch, .82 * inch, 11.8 * inch, size=8.8, color=MUTED, leading=12)
+    c.showPage()
     c.save()
 
 
-if __name__ == "__main__":
+def main() -> None:
     make_figures()
-    make_report()
-    make_presentation()
-    print(f"Generated {OUT / 'Informe_final.pdf'}")
-    print(f"Generated {OUT / 'Presentacion.pdf'}")
+    build_report()
+    build_presentation()
+    print(f"Filas analizadas: {RESULTS['rows']:,}")
+    print(f"Regresión: MAE={RESULTS['mae']:.3f}; RMSE={RESULTS['rmse']:.3f}; R2={RESULTS['r2']:.3f}")
+    print(f"GMM: K={RESULTS['k']}; BIC={RESULTS['bic']:.1f}; silhouette={RESULTS['silhouette']:.3f}")
+    print(f"SARSA: retorno inicial={RESULTS['return_first']:.3f}; final={RESULTS['return_last']:.3f}")
+    print(f"Informe y presentación guardados en {DOCS}")
 
+
+if __name__ == "__main__":
+    main()

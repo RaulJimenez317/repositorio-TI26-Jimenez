@@ -1,42 +1,64 @@
-# Predicción de rendimiento académico
+# Rendimiento académico — Proyecto LI22
 
-Proyecto de Machine Learning del escenario 11 de LI22, asignado a **JIMENEZ CAMACHO RAUL**. Se estudia la estimación de la calificación final con regresión lineal, los perfiles académicos con Gaussian Mixture Models y la selección de actividades de apoyo mediante un tutor simulado que aprende con SARSA.
+Proyecto del **escenario 11**, asignado a **JIMENEZ CAMACHO RAUL**. Compara tres enfoques de aprendizaje automático con un conjunto de datos sobre notas, asistencia, actividades y hábitos de estudio.
 
-## Requisitos del dataset
+## Qué hace el proyecto
 
-El archivo completo `data/raw/Students_Grading_Dataset.csv` contiene 5.000 registros, 23 columnas, variables numéricas y categóricas, y valores faltantes en asistencia, promedio de tareas y nivel educativo parental. La fuente indicada es [Students Grading Dataset en Kaggle](https://www.kaggle.com/datasets/mahmoudelhemaly/students-grading-dataset). Se incluye una copia espejo publicada en [GitHub](https://github.com/ramyfarouk81/Student-Performance-Behavior) y su referencia se documenta en `data/raw/SOURCE.md`. `Students Performance Dataset-selected-columns.csv` es el archivo reducido que ya estaba en el repositorio y se conserva como referencia; el análisis principal usa el CSV completo.
+1. **Regresión lineal:** estima `Final_Score` a partir de datos académicos disponibles.
+2. **Gaussian Mixture Models (GMM):** explora perfiles académicos sin usar `Final_Score` ni `Grade` como entradas.
+3. **SARSA:** aprende qué actividad de refuerzo elegir en un entorno educativo simulado.
 
-## Ejecutar
+El CSV completo tiene 5.000 filas y 23 columnas (12 numéricas y 11 categóricas). Hay valores faltantes que requieren tratamiento. El publicador afirma que son registros reales de un proveedor privado y reconoce que añadió sesgo y enmascaró algunas columnas; no documenta el muestreo. El archivo original incluye ID, nombres y correo, así que se excluyen del modelo y del CSV procesado. No publiques el CSV hasta revisar sus términos y permisos de privacidad. La procedencia se documenta en [data/raw/SOURCE.md](data/raw/SOURCE.md).
 
-Desde la raíz del repositorio, con las dependencias instaladas en `.venv`:
+## Estructura
+
+```text
+data/raw/          archivos fuente y nota de procedencia
+data/processed/    tabla analítica creada por el cuaderno 02
+notebooks/         seis cuadernos en el orden del análisis
+src/project.py     pipelines de regresión y GMM, entorno y entrenamiento SARSA
+scripts/           generador de figuras, informe y presentación
+docs/              informe, presentación, guion y requisitos del curso
+requirements.txt   dependencias fijadas para reproducir el proyecto
+```
+
+## Ejecutar en Windows
+
+El entorno y los paquetes se mantienen dentro de `.venv/` en la raíz del repositorio. Desde PowerShell:
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
 jupyter lab
 ```
 
-Ejecuta los cuadernos en orden, de `01_EDA.ipynb` a `06_model_comparison.ipynb`. El cuaderno 02 guarda `data/processed/students_model_ready.csv`. Las rutas se resuelven desde el repositorio, tanto si Jupyter se inicia en la raíz como desde `notebooks/`.
+Ejecuta los notebooks en orden, de `01_EDA.ipynb` a `06_model_comparison.ipynb`. El cuaderno 02 guarda `data/processed/students_model_ready.csv`, que conserva 16 predictores y `Final_Score`; los nombres, correo e identificador personal no se incluyen.
 
-Los modelos tienen semillas fijas para resultados reproducibles. SARSA usa parámetros y transiciones simuladas para fines didácticos. No representa evidencia causal sobre intervenciones académicas reales.
+Para volver a generar las figuras, el PDF del informe y el PDF de la presentación:
 
-## Estructura
-
-```text
-data/raw/          CSV original reducido y CSV completo de fuente
-data/processed/    datos analíticos preparados por el cuaderno 02
-notebooks/         EDA, preprocesamiento, modelos e integración
-src/project.py     pipelines compartidos y entorno SARSA
-docs/              instrucciones del curso y entregables del proyecto
+```powershell
+python scripts\build_deliverables.py
 ```
+
+El generador calcula de nuevo los tres modelos con semillas fijas y guarda las figuras en `docs/figures/`. El guion editable se mantiene en `docs/Guion_exposicion.md` y no se sobrescribe al volver a generar los PDF.
+
+## Resultados de esta ejecución
+
+- **Regresión:** MAE = 14.944, RMSE = 17.127 y R² = −0.006 en una reserva aleatoria de 1.000 filas. El resultado es débil; R² negativo indica que predecir la media de entrenamiento habría sido mejor en esa reserva.
+- **GMM:** BIC selecciona 6 componentes entre K=2 y K=10. Silhouette = 0.045, por lo que los componentes se solapan mucho y son solo perfiles exploratorios.
+- **SARSA:** 700 episodios. La recompensa media de los primeros 50 fue 1.505 y de los últimos 50 fue 1.481. No se observa una mejora sostenida entre esas ventanas.
+
+En SARSA, las mejoras de nota, los costos y el ruido son supuestos programados para mostrar la interacción estado–acción–recompensa. No son estimaciones de tutorías reales ni evidencia causal.
 
 ## Entregables
 
-- [Informe final en PDF](docs/Informe_final.pdf)
-- [Presentación en PDF](docs/Presentacion.pdf)
-- [Guía e instrucciones del curso](docs/LI22%20-%20Proyecto%20ML%20%2B%20exposicion.docx)
+- [Informe final](docs/informe_final.pdf)
+- [Presentación](docs/presentacion.pdf)
+- [Guion para exponer y responder preguntas](docs/Guion_exposicion.md)
+- [Revisión de requisitos del curso](docs/Revision_requisitos.md)
+- [Instrucciones del curso](docs/LI22%20-%20Proyecto%20ML%20%2B%20exposicion.docx)
 
-Para regenerar el informe y la presentación con los resultados actuales, ejecuta `python scripts/build_deliverables.py` desde la raíz. El generador requiere las dependencias indicadas en `requirements.txt`.
+## Límites y tareas externas pendientes
 
-## Límites del análisis
+La aceptación y reserva del dataset debe confirmarse con el docente, tal como pide la guía. Antes de publicar el repositorio también se deben revisar los términos de uso y la distribución del CSV. El envío del enlace al docente y la publicación en GitHub son acciones externas que quedan pendientes.
 
-Los registros están anonimizados y contienen datos faltantes. Se excluyen nombres, correo, identificador, `Total_Score` y `Grade` de los predictores de la regresión, y `Final_Score` y `Grade` del ajuste de GMM, para evitar fuga del objetivo supervisado. Las relaciones encontradas son descriptivas. Antes de usar predicciones o perfiles para apoyar decisiones sobre estudiantes se requerirían validación externa, revisión de sesgo, consentimiento y supervisión humana.
+Las relaciones son descriptivas. Se requiere validación en otra institución o periodo, revisión de sesgo y supervisión humana antes de considerar cualquier apoyo a decisiones académicas.
